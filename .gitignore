@@ -17,7 +17,7 @@ src/qADV/src/quantum_core/c_grover/*.so
 src/qADV/src/quantum_core/c_grover/*.dylib
 
 # Generated data and outputs
-data/
+/data/
 landscapes/
 results/
 plots_output/
@@ -26,3 +26,6 @@ plots_output/
 .DS_Store
 .idea/
 .vscode/
+
+# Closed-loop replay outputs
+closed_loop/reproduced/
