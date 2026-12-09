@@ -6,20 +6,26 @@
 using qADV
 using qADV: PauliNoiseChannel, sample_grover,
             noisy_grover_search,
-            sample as qsample_sample, step_gas!, noisy_step_gas!
+            sample as qsample_sample, step_gas!, noisy_step_gas!,
+            GroverAnalytic_with_counting
 using Random: MersenneTwister, rand
 
 #==============================================================================#
 # Method registry + display labels
 #==============================================================================#
 
-const METHOD_REGISTRY = (:VanillaGrover, :GASBBHT, :SparseRS)
-const DEFAULT_METHODS = METHOD_REGISTRY
+const METHOD_REGISTRY = (:VanillaGrover, :GASBBHT, :SparseRS,
+                         :BBHTOnly, :GASBBHT_NoFloor, :GASCount)
+const DEFAULT_METHODS = (:VanillaGrover, :GASBBHT, :SparseRS, :BBHTOnly)
 
 const METHOD_DISPLAY_NAME = Dict(
-    :VanillaGrover => "vanilla_Grover",
-    :GASBBHT       => "GAS-BBHT",
-    :SparseRS      => "Sparse-RS",
+    :VanillaGrover   => "vanilla_Grover",
+    :GASBBHT         => "GAS-BBHT",
+    :SparseRS        => "Sparse-RS",
+    :BBHTOnly        => "BBHT-only",         # BBHT with the threshold fixed at 0
+    # Component-ablation variants (Supplementary Note 11):
+    :GASBBHT_NoFloor => "GAS-BBHT-NoFloor",  # threshold tightening without the floor at 0
+    :GASCount        => "GAS-Count",         # threshold tightening with counting instead of BBHT
 )
 
 method_label(method::Symbol)::String = METHOD_DISPLAY_NAME[method]
@@ -155,8 +161,19 @@ function run_chain_GASBBHT!(io::IO, seed_offset::Int,
                              T_max::Int, seed::Int,
                              channel::Union{Nothing, PauliNoiseChannel} = nothing,
                              n_distinct_hits_target::Int = typemax(Int),
-                             early_stop_on_first_hit::Bool = false)
-    sampler = GASBBHTSampler(n_qubits, Ez; seed = seed, channel = channel)
+                             early_stop_on_first_hit::Bool = false,
+                             E_init::Union{Float64, Nothing} = nothing,
+                             threshold_floor::Union{Float64, Nothing} = 0.0,
+                             stop_on_exhausted::Bool = false,
+                             method_tag::Symbol = :GASBBHT)
+    # Defaults give GAS-BBHT. Variants:
+    #   E_init = 0.0, threshold_floor = 0.0  -> BBHT with the threshold fixed at 0
+    #   threshold_floor = nothing            -> GAS-BBHT without the floor at 0
+    # `stop_on_exhausted` ends the chain once τ ≤ min(Ez) (reachable only without
+    # the floor): after that point best_z is argmin(Ez) and no new solution can
+    # be found.
+    sampler = GASBBHTSampler(n_qubits, Ez; seed = seed, channel = channel,
+                              E_init = E_init, threshold_floor = threshold_floor)
     counters = OracleCounters()
     first_hit = nothing
     step_idx = 0
@@ -173,6 +190,15 @@ function run_chain_GASBBHT!(io::IO, seed_offset::Int,
         if sampler.gas.current_threshold <= E_min
             best_z = sampler.gas.best_z
             best_E = sampler.gas.best_energy
+            if stop_on_exhausted
+                # One closing row at the exhaustion point, then stop.
+                step_idx += 1
+                counters.classical += 1
+                first_hit === nothing && (first_hit = total(counters))
+                write_step_row!(io, seed, step_idx, best_z, best_E, true,
+                                 counters.counting, counters.grover, counters.classical)
+                break
+            end
             while total(counters) < T_max
                 step_idx += 1
                 counters.classical += 1
@@ -207,7 +233,127 @@ function run_chain_GASBBHT!(io::IO, seed_offset::Int,
         end
     end
 
-    ChainResult(method_label(:GASBBHT), :GASBBHT,
+    ChainResult(method_label(method_tag), method_tag,
+                seed, seed_offset, first_hit)
+end
+
+#==============================================================================#
+# 2b) GAS-Count: threshold tightening with quantum counting instead of BBHT
+#==============================================================================#
+
+"""
+    run_chain_GASCount!(io, seed_offset, Ez, n_qubits, threshold; T_max, seed, ...)
+
+Same threshold-tightening loop as GAS-BBHT (random start `τ₀ = E(z₀)`,
+floor at `τ = 0`), but the Grover iteration count of each round comes from
+two-stage quantum counting instead of the BBHT randomized window. The marked
+set `{z : E(z) < τ}` changes whenever τ drops, so counting is repeated after
+every threshold change and `k* = max(1, round(π/(4θ̂) − 1/2))` is derived
+from the new estimate.
+
+Marking matches GAS: GAS marks `{E < τ}` and `GroverAnalytic_with_counting`
+marks `{E ≤ E0}`, so `E0 = prevfloat(τ)` is passed.
+
+Oracle accounting (1 oracle = 1 E(z) query):
+- `counting`: counting cost of every `GroverAnalytic_with_counting` call
+  (bootstrap + main attempt), summed over all threshold changes;
+- `grover`: `k*` per Grover attempt, including attempts that miss under
+  retry-until-marked;
+- `classical`: one query of the measured state per attempt.
+"""
+function run_chain_GASCount!(io::IO, seed_offset::Int,
+                              Ez::Vector{Float64}, n_qubits::Int,
+                              threshold::Float64;
+                              T_max::Int, seed::Int,
+                              threshold_floor::Union{Float64, Nothing} = 0.0,
+                              n_distinct_hits_target::Int = typemax(Int),
+                              early_stop_on_first_hit::Bool = false)
+    N = 1 << n_qubits
+    rng = MersenneTwister(seed)
+    E_min = minimum(Ez)
+
+    # Random start as in GroverAdaptiveSearch; with the same seed the first
+    # draw gives the same z₀ as the GAS-BBHT variants.
+    z0 = rand(rng, 0:N-1)
+    tau = Ez[z0 + 1]
+    if threshold_floor !== nothing && tau < threshold_floor
+        tau = threshold_floor
+    end
+    best_z = z0
+    best_E = Ez[z0 + 1]
+
+    counters = OracleCounters()
+    first_hit = nothing
+    step_idx = 0
+    distinct_hits = Set{Int}()
+    target_distinct = n_distinct_hits_target
+
+    while total(counters) < T_max && length(distinct_hits) < target_distinct
+        E0 = prevfloat(tau)                      # mark {E < τ} exactly
+        if E0 <= E_min || count(e -> e <= E0, Ez) == 0
+            # No marked state left; terminal.
+            step_idx += 1
+            counters.classical += 1
+            first_hit === nothing && (first_hit = total(counters))
+            write_step_row!(io, seed, step_idx, best_z, best_E, best_E <= threshold,
+                             counters.counting, counters.grover, counters.classical)
+            break
+        end
+
+        # Count the current marked set; k* comes from the estimate M̂.
+        g = GroverAnalytic_with_counting(n_qubits, Ez; E0 = E0, rng = rng)
+        counters.counting += g.counting_oracle_charge
+        k_star = max(1, g.k_opt)
+
+        # Retry until marked at this τ; each attempt costs k* + 1.
+        z = -1
+        E_z = 0.0
+        attempts = 0
+        budget_remaining = T_max - total(counters)
+        while true
+            attempts += 1
+            z_cand = sample_grover(g, k_star, 1; rng = rng)[1]
+            e_cand = Ez[z_cand + 1]
+            if e_cand <= E0
+                z = z_cand; E_z = e_cand
+                break
+            end
+            if attempts * (k_star + 1) >= budget_remaining || attempts >= 10_000
+                z = z_cand; E_z = e_cand
+                break
+            end
+        end
+        counters.grover    += attempts * k_star
+        counters.classical += attempts
+
+        step_idx += 1
+        is_solution = E_z <= threshold
+        if is_solution && first_hit === nothing
+            first_hit = total(counters)
+        end
+        if is_solution
+            push!(distinct_hits, z)
+        end
+        write_step_row!(io, seed, step_idx, z, E_z, is_solution,
+                         counters.counting, counters.grover, counters.classical)
+
+        # Threshold tightening with the same floor rule as GAS.
+        if E_z < tau
+            best_z = z
+            best_E = E_z
+            new_tau = E_z
+            if threshold_floor !== nothing && new_tau < threshold_floor
+                new_tau = threshold_floor
+            end
+            tau = new_tau
+        end
+
+        if early_stop_on_first_hit && is_solution
+            break
+        end
+    end
+
+    ChainResult(method_label(:GASCount), :GASCount,
                 seed, seed_offset, first_hit)
 end
 
@@ -287,6 +433,11 @@ function _method_seed_offset(method::Symbol)::Int
     method === :VanillaGrover ? 2_000_000 :
     method === :GASBBHT       ? 3_000_000 :
     method === :SparseRS      ? 4_000_000 :
+    # The variants share GAS-BBHT's offset, so with the same chain seed they
+    # start from the same random z₀.
+    method === :BBHTOnly        ? 3_000_000 :
+    method === :GASBBHT_NoFloor ? 3_000_000 :
+    method === :GASCount        ? 3_000_000 :
     error("unknown method: $method")
 end
 
@@ -318,6 +469,26 @@ function _dispatch_chain(method::Symbol, io, seed_offset::Int,
             color_bits_per_channel = color_bits_per_channel,
             n_pixels = n_pixels, pixel_layout = pixel_layout,
             n_distinct_hits_target = n_distinct_hits_target)
+    elseif method === :BBHTOnly
+        # τ fixed at the success boundary from the first round: marked set {E < 0}.
+        return run_chain_GASBBHT!(io, seed_offset, Ez, n_qubits, threshold;
+            T_max = T_max, seed = seed, channel = channel,
+            n_distinct_hits_target = n_distinct_hits_target,
+            early_stop_on_first_hit = early_stop_on_first_hit,
+            E_init = 0.0, threshold_floor = 0.0, method_tag = :BBHTOnly)
+    elseif method === :GASBBHT_NoFloor
+        # Tightening continues below 0 towards argmin(Ez).
+        return run_chain_GASBBHT!(io, seed_offset, Ez, n_qubits, threshold;
+            T_max = T_max, seed = seed, channel = channel,
+            n_distinct_hits_target = n_distinct_hits_target,
+            early_stop_on_first_hit = early_stop_on_first_hit,
+            E_init = nothing, threshold_floor = nothing,
+            stop_on_exhausted = true, method_tag = :GASBBHT_NoFloor)
+    elseif method === :GASCount
+        return run_chain_GASCount!(io, seed_offset, Ez, n_qubits, threshold;
+            T_max = T_max, seed = seed,
+            n_distinct_hits_target = n_distinct_hits_target,
+            early_stop_on_first_hit = early_stop_on_first_hit)
     else
         error("unknown method: $method")
     end

@@ -45,7 +45,7 @@ function _parse_cli(args::Vector{String})
         "p-init"          => "0.3",
         "n-distinct-hits" => "0",      # 0 = no early-stop on distinct hits
         "noise-p-eq"      => "0.0",    # CSV list, e.g. "0,1e-3,5e-3,1e-2"
-        "methods"         => "SparseRS,GASBBHT,VanillaGrover",
+        "methods"         => "SparseRS,GASBBHT,VanillaGrover,BBHTOnly",
     )
     i = 1
     while i <= length(args)
