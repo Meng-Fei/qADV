@@ -1,0 +1,28 @@
+# Python bytecode + caches
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+.python-version
+
+# Julia
+*.jl.cov
+*.jl.*.cov
+.julia_history
+Manifest.toml
+
+# C build artifacts (`make -C src/qADV/src/quantum_core/c_grover` builds them)
+src/qADV/src/quantum_core/c_grover/*.o
+src/qADV/src/quantum_core/c_grover/*.so
+src/qADV/src/quantum_core/c_grover/*.dylib
+
+# Generated data and outputs
+data/
+landscapes/
+results/
+plots_output/
+
+# Editor / OS noise
+.DS_Store
+.idea/
+.vscode/
