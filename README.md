@@ -13,6 +13,7 @@ are then simulated on this landscape, and every query to `E` is counted.
 | Sparse-RS (classical) | `src/qADV/src/samplers/sparse_rs_sampler.jl`, chain in `scripts/chain_runners.jl` |
 | Vanilla Grover with quantum counting | `src/qADV/src/samplers/vanilla_grover_sampler.jl` |
 | GAS-BBHT | `src/qADV/src/samplers/gas_bbht_sampler.jl` |
+| BBHT (main method of the paper) | the GAS-BBHT sampler with the threshold fixed at 0 (`BBHTOnly` in `scripts/chain_runners.jl`) |
 
 ## Layout
 
@@ -30,10 +31,17 @@ landscape_gen/
   cnn_loaders.py         CIFAR-10 / Tiny ImageNet / ImageNet classifiers
   mlp_grayscale.py       UCI digits / USPS MLP classifiers
   train_grayscale_mlp.py training of the two MLPs
+  encoding.py            bit layout of z (Morton position, Gray-coded colour)
 plotting/
   aggregate_first_hit.py, aggregate_post_hit.py   chain CSVs → per-image tables
   plot_AF_scatter_singlepix.py                    sequential-attack comparison
   plot_2pixel_amortization.py                     long-budget two-pixel figure
+figures/                 Figures 1–3 and the noise-component figure:
+  <figure>/data/         per-run first-hit records used in the paper
+  <figure>/prepare.py    records → plotted tables (data/*.csv)
+  <figure>/draw.py       tables → figure
+closed_loop/             closed-loop adversarial training on CIFAR-10
+                         (see closed_loop/README.md)
 ```
 
 ## Setup
@@ -80,7 +88,7 @@ julia -t 8 --project=. scripts/run_attack_benchmark.jl \
     --landscape-dir landscapes/CIFAR10-RGB111-ResNet20-1pixel \
     --output-dir    results/CIFAR10-RGB111-ResNet20-1pixel \
     --t-max 10000 --n-seeds 10 \
-    --methods SparseRS,GASBBHT,VanillaGrover
+    --methods BBHTOnly,SparseRS,GASBBHT,VanillaGrover
 ```
 
 Options: `--noise-p-eq 0,1e-3,5e-3,1e-2` (symmetric depolarizing noise on the
@@ -119,6 +127,34 @@ python plotting/aggregate_post_hit.py
 python plotting/plot_AF_scatter_singlepix.py
 QADV_RESULTS_ROOT=<results of the T = 1e5 two-pixel runs> python plotting/plot_2pixel_amortization.py
 ```
+
+### Figures of the paper
+
+| Figure | Commands |
+|---|---|
+| 1, density scaling | `cd figures/fig1_density_scaling && python prepare.py && python draw.py` |
+| 2, headline advantage | `cd figures/fig2_headline_advantage && python prepare.py && python draw.py` |
+| 3, NISQ resilience | `cd figures/fig3_nisq_resilience && python prepare.py && python draw.py` |
+| 4, closed loop | `cd closed_loop && python verify_results.py --output-dir reproduced/tables && python plot_closed_loop.py --data reproduced/tables/figure_closed_loop_data.json --output-dir reproduced` |
+| Supplementary, noise components | after Figure 3: `cd figures/supp_noise_components && python draw.py` |
+| Supplementary, sequential attacks | `plotting/plot_AF_scatter_singlepix.py` (above) |
+| Supplementary, two-pixel amortization | `plotting/plot_2pixel_amortization.py` (above) |
+
+In `figures/`, `prepare.py` rewrites the tables in `data/` from the per-run
+records there; rerunning it leaves them unchanged. A record's `T1` is the
+oracle-query count at the first hit (`-1`: no hit). Costs are restricted to
+`H = 10^5`: a run without a hit by `H` contributes `H`. The noisy runs of
+Figure 3 correspond to
+
+```bash
+julia -t 8 --project=. scripts/run_attack_benchmark.jl \
+    --landscape-dir landscapes/<setting> --output-dir results/<setting> \
+    --t-max 100000 --n-seeds 10 --methods BBHTOnly,VanillaGrover,GASBBHT \
+    --noise-p-eq 0,1e-3,5e-3,1e-2
+```
+
+with Sparse-RS at `p = 0`, on `CIFAR10-RGB111-WRN28-10-Adv-1pixel`,
+`Tiny-RGB111-ResNet50-1pixel` and `ImageNet-RGB111-ResNet50-Adv-1pixel`.
 
 ## License
 
