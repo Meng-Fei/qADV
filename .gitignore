@@ -29,3 +29,8 @@ plots_output/
 
 # Closed-loop replay outputs
 closed_loop/reproduced/
+
+# Rendered figures (figures/*/draw.py writes them next to the script)
+figures/*/*.pdf
+figures/*/*.svg
+figures/*/*.png
