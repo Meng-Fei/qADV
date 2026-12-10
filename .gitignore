@@ -34,3 +34,6 @@ closed_loop/reproduced/
 figures/*/*.pdf
 figures/*/*.svg
 figures/*/*.png
+
+# Tables written by supplementary/*/tables.py
+supplementary/*/*.csv
