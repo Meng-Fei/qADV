@@ -15,7 +15,8 @@ using Random: MersenneTwister, rand
 #==============================================================================#
 
 const METHOD_REGISTRY = (:VanillaGrover, :GASBBHT, :SparseRS,
-                         :BBHTOnly, :GASBBHT_NoFloor, :GASCount)
+                         :BBHTOnly, :GASBBHT_NoFloor, :GASCount,
+                         :SparseRS_Walk, :Uniform)
 const DEFAULT_METHODS = (:VanillaGrover, :GASBBHT, :SparseRS, :BBHTOnly)
 
 const METHOD_DISPLAY_NAME = Dict(
@@ -26,6 +27,9 @@ const METHOD_DISPLAY_NAME = Dict(
     # Component-ablation variants (Supplementary Note 11):
     :GASBBHT_NoFloor => "GAS-BBHT-NoFloor",  # threshold tightening without the floor at 0
     :GASCount        => "GAS-Count",         # threshold tightening with counting instead of BBHT
+    # Classical controls (Supplementary Note 12; Uniform also in Figure 1):
+    :SparseRS_Walk   => "S1_walk",           # Sparse-RS proposals, every proposal accepted
+    :Uniform         => "S2_uniform",        # each candidate drawn uniformly from {0,...,N-1}
 )
 
 method_label(method::Symbol)::String = METHOD_DISPLAY_NAME[method]
@@ -370,7 +374,14 @@ function run_chain_SparseRS!(io::IO, seed_offset::Int,
                               n_pixels::Int = 1,
                               pixel_layout::Symbol = :independent,
                               p_init::Float64 = 0.3,
-                              n_distinct_hits_target::Int = typemax(Int))
+                              n_distinct_hits_target::Int = typemax(Int),
+                              proposal::Symbol = :greedy)
+    # proposal = :greedy   Sparse-RS (S0): local proposal from the best state,
+    #                      accepted if it improves E or crosses the threshold.
+    #            :walk     S1: same local proposal, every proposal accepted.
+    #            :uniform  S2: z drawn uniformly, independent of the history.
+    # All three start from the same z0 for a given seed.
+    proposal in (:greedy, :walk, :uniform) || error("unknown proposal: $proposal")
     energy_func = z -> Ez[z + 1]
     sampler = SparseRSSampler(
         n_qubits, energy_func;
@@ -399,15 +410,20 @@ function run_chain_SparseRS!(io::IO, seed_offset::Int,
 
     while counters.classical < T_max && length(distinct_hits) < target_distinct
         step_idx += 1
-        p_t = sparse_rs_p_schedule(step_idx, sampler.p_init, n_steps_target;
-                                    rescale = sampler.rescale_schedule)
-        m_t = max(round(Int, p_t * sampler.n_pixels), 1)
-        proposed_state = qADV.propose(sampler, best_state, m_t)
+        proposed_state = if proposal === :uniform
+            rand(sampler.rng, 0:(1 << n_qubits) - 1)
+        else
+            p_t = sparse_rs_p_schedule(step_idx, sampler.p_init, n_steps_target;
+                                        rescale = sampler.rescale_schedule)
+            m_t = max(round(Int, p_t * sampler.n_pixels), 1)
+            qADV.propose(sampler, best_state, m_t)
+        end
         proposed_E = Ez[proposed_state + 1]
         counters.classical += 1
         is_solution = proposed_E <= threshold
         # Greedy accept: improve over best OR cross the success boundary.
-        if proposed_E < best_E || is_solution
+        # S1 and S2 accept every proposal.
+        if proposal !== :greedy || proposed_E < best_E || is_solution
             best_state = proposed_state
             best_E = proposed_E
         end
@@ -421,7 +437,8 @@ function run_chain_SparseRS!(io::IO, seed_offset::Int,
                          counters.counting, counters.grover, counters.classical)
     end
 
-    ChainResult(method_label(:SparseRS), :SparseRS,
+    tag = proposal === :greedy ? :SparseRS : proposal === :walk ? :SparseRS_Walk : :Uniform
+    ChainResult(method_label(tag), tag,
                 seed, seed_offset, first_hit)
 end
 
@@ -438,6 +455,9 @@ function _method_seed_offset(method::Symbol)::Int
     method === :BBHTOnly        ? 3_000_000 :
     method === :GASBBHT_NoFloor ? 3_000_000 :
     method === :GASCount        ? 3_000_000 :
+    # The classical controls share Sparse-RS's offset (same z₀).
+    method === :SparseRS_Walk   ? 4_000_000 :
+    method === :Uniform         ? 4_000_000 :
     error("unknown method: $method")
 end
 
@@ -469,6 +489,14 @@ function _dispatch_chain(method::Symbol, io, seed_offset::Int,
             color_bits_per_channel = color_bits_per_channel,
             n_pixels = n_pixels, pixel_layout = pixel_layout,
             n_distinct_hits_target = n_distinct_hits_target)
+    elseif method === :SparseRS_Walk || method === :Uniform
+        return run_chain_SparseRS!(io, seed_offset, Ez, n_qubits, threshold;
+            T_max = T_max, seed = seed, p_init = sparse_rs_p_init,
+            n_position_bits = n_position_bits,
+            color_bits_per_channel = color_bits_per_channel,
+            n_pixels = n_pixels, pixel_layout = pixel_layout,
+            n_distinct_hits_target = n_distinct_hits_target,
+            proposal = method === :Uniform ? :uniform : :walk)
     elseif method === :BBHTOnly
         # τ fixed at the success boundary from the first round: marked set {E < 0}.
         return run_chain_GASBBHT!(io, seed_offset, Ez, n_qubits, threshold;

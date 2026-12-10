@@ -149,7 +149,7 @@ function main()
     tasks = BenchTask[]
     for cs in cell_setups, method in methods, p_eq in noise_levels
         # Sparse-RS is classical and sees no quantum noise; it runs only at p = 0.
-        method === :SparseRS && p_eq > 0.0 && continue
+        method in (:SparseRS, :SparseRS_Walk, :Uniform) && p_eq > 0.0 && continue
         for seed_offset in 1:n_seeds
             push!(tasks, (cs, method, p_eq, seed_offset))
         end
