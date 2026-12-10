@@ -11,6 +11,8 @@ are then simulated on this landscape, and every query to `E` is counted.
 | Method | Implementation |
 |---|---|
 | Sparse-RS (classical) | `src/qADV/src/samplers/sparse_rs_sampler.jl`, chain in `scripts/chain_runners.jl` |
+| S1 (local walk), S2 (uniform sampling) | the Sparse-RS chain with every proposal accepted (`SparseRS_Walk`) or with uniform proposals (`Uniform`) |
+| BruSLe, one-pixel DE (classical, ImageNet) | `scripts/run_classical_baselines.py` |
 | Vanilla Grover with quantum counting | `src/qADV/src/samplers/vanilla_grover_sampler.jl` |
 | GAS-BBHT | `src/qADV/src/samplers/gas_bbht_sampler.jl` |
 | BBHT (main method of the paper) | the GAS-BBHT sampler with the threshold fixed at 0 (`BBHTOnly` in `scripts/chain_runners.jl`) |
@@ -26,6 +28,9 @@ src/qADV/                Julia package
 scripts/
   chain_runners.jl       one chain per (landscape, method, seed) → CSV
   run_attack_benchmark.jl  driver: directory of landscapes → chain CSVs
+  extract_chain_metrics.py chain CSVs → one row per chain (T1, T2, yields)
+  run_classical_baselines.py  BruSLe and one-pixel DE on the ImageNet landscapes
+  run_hybrid_sparse_bbht.jl   hybrid attacker: Sparse-RS outer loop, local BBHT
 landscape_gen/
   ez_landscape.py        enumerate E(z) for one classifier and image → HDF5
   cnn_loaders.py         CIFAR-10 / Tiny ImageNet / ImageNet classifiers
@@ -42,6 +47,9 @@ figures/                 Figures 1–3 and the noise-component figure:
   <figure>/draw.py       tables → figure
 closed_loop/             closed-loop adversarial training on CIFAR-10
                          (see closed_loop/README.md)
+supplementary/
+  component_ablation/    Supplementary Note 11: data/ (per-chain rows) + tables.py
+  classical_structure/   Supplementary Note 12: data/ (per-chain rows) + tables.py
 ```
 
 ## Setup
@@ -91,8 +99,12 @@ julia -t 8 --project=. scripts/run_attack_benchmark.jl \
     --methods BBHTOnly,SparseRS,GASBBHT,VanillaGrover
 ```
 
+Methods: `BBHTOnly`, `GASBBHT`, `VanillaGrover`, `SparseRS`; the component-
+ablation variants `GASBBHT_NoFloor`, `GASCount`; the classical controls
+`SparseRS_Walk` (S1), `Uniform` (S2).
+
 Options: `--noise-p-eq 0,1e-3,5e-3,1e-2` (symmetric depolarizing noise on the
-search register; Sparse-RS runs only at p = 0), `--n-distinct-hits 2` (stop a
+search register; the classical methods run only at p = 0), `--n-distinct-hits 2` (stop a
 chain at its second distinct hit), `--p-init` (Sparse-RS, default 0.3).
 
 Each chain is written to
@@ -155,6 +167,43 @@ julia -t 8 --project=. scripts/run_attack_benchmark.jl \
 
 with Sparse-RS at `p = 0`, on `CIFAR10-RGB111-WRN28-10-Adv-1pixel`,
 `Tiny-RGB111-ResNet50-1pixel` and `ImageNet-RGB111-ResNet50-Adv-1pixel`.
+The runs without a hit by `H` (Supplementary Table on censoring) are `runs -
+hits_by_H` in `figures/fig3_nisq_resilience/data/setting_summary.csv`.
+
+### Supplementary tables
+
+| Supplementary Note | Commands |
+|---|---|
+| 3, closed loop (four tables) | `closed_loop/verify_results.py --output-dir ...` writes them (see `closed_loop/README.md`) |
+| 11, component ablation (three tables) | `cd supplementary/component_ablation && python tables.py` |
+| 12, classical structure, finite-budget ASR, hybrid attacker | `cd supplementary/classical_structure && python tables.py` |
+| 14, runs without a hit by `H` | `figures/fig3_nisq_resilience/data/setting_summary.csv` |
+
+### From chain CSVs to the per-run records
+
+The per-run records in `figures/*/data` and `supplementary/*/data` hold the
+first hits of chains run with the scripts above; `T1` and the yields are the
+columns written by
+
+```bash
+python scripts/extract_chain_metrics.py --results results/<setting> \
+    --landscapes landscapes/<setting> --out chains.csv
+```
+
+(`T1` of BruSLe and one-pixel DE is in the `summary.csv` written by
+`run_classical_baselines.py`). The settings and methods are
+
+| Records | Setting | Methods |
+|---|---|---|
+| Figure 1, Supplementary Note 11 | `ImageNet-RGB111-ResNet50-1pixel`, `CIFAR10-RGB111-2pixCorr-ResNet20-2pixel` | BBHTOnly, GASBBHT, GASBBHT_NoFloor, GASCount, VanillaGrover, SparseRS, Uniform; BruSLe and one-pixel DE on ImageNet |
+| Figure 2 | the two above, `UCI-Gray1-{1,2,3}pixel`, `CIFAR10-RGB111-ResNet20-1pixel` | BBHTOnly, SparseRS |
+| Figure 3, noise components | `CIFAR10-RGB111-WRN28-10-Adv-1pixel`, `Tiny-RGB111-ResNet50-1pixel`, `ImageNet-RGB111-ResNet50-Adv-1pixel` | BBHTOnly, GASBBHT, VanillaGrover at four noise levels; SparseRS |
+| Supplementary Note 12 | `UCI-Gray1-{1,2,3}pixel` | BBHTOnly, SparseRS, SparseRS_Walk, Uniform; GASBBHT and the hybrid attacker |
+
+All use 10 seeds per image. Run length `--t-max`: 10^5, except 10^6 for
+BruSLe, one-pixel DE, the Sparse-RS rows of Note 11 and the hybrid-attacker
+comparison of Note 12. Costs restricted to `H = 10^5` do not depend on it;
+the recorded-hit statistics of the hybrid comparison use the full 10^6.
 
 ## License
 
